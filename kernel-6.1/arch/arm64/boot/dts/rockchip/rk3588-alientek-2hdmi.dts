@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2026 Alientek Co., Ltd.
+ *
+ * HDMI0 + HDMI1 display baseline.
+ */
+
+/dts-v1/;
+
+#include "rk3588-alientek.dtsi"
+#include "rk3588-alientek-camera.dtsi"
+#include "rk3588-android.dtsi"
+
+/ {
+    model = "Alientek ATK-DLRK3588 2HDMI Board";
+    compatible = "alientek,atk-dlrk3588", "rockchip,rk3588";
+};
+
+/*
+ * HDMI1 enable uses GPIO0_C4 on this board. Keep the inherited SDIO
+ * pwrseq from claiming the same pin in this HDMI1 display variant.
+ */
+&sdio_pwrseq {
+    status = "disabled";
+};
+
+&hdmi0 {
+    status = "okay";
+};
+
+&hdmi0_in_vp0 {
+    status = "okay";
+};
+
+&hdmi0_sound {
+    status = "okay";
+};
+
+&hdptxphy_hdmi0 {
+    status = "okay";
+};
+
+&route_hdmi0 {
+    status = "okay";
+    connect = <&vp0_out_hdmi0>;
+};
+
+&hdmi1 {
+    status = "okay";
+};
+
+&hdmi1_in_vp1 {
+    status = "okay";
+};
+
+&hdmi1_sound {
+    status = "okay";
+};
+
+&hdptxphy_hdmi1 {
+    status = "okay";
+};
+
+&route_hdmi1 {
+    status = "okay";
+    connect = <&vp1_out_hdmi1>;
+};

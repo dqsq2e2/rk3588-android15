@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2026 Alientek Co., Ltd.
+ *
+ * DSI0 + DSI1 + HDMI0 + HDMI1 validation baseline for 720x1280 MIPI LCDs.
+ */
+
+/dts-v1/;
+
+#include "rk3588-alientek.dtsi"
+#include "rk3588-alientek-camera.dtsi"
+#include "rk3588-android.dtsi"
+
+/ {
+    model = "Alientek ATK-DLRK3588 2MIPI 720x1280 2HDMI Board";
+    compatible = "alientek,atk-dlrk3588", "rockchip,rk3588";
+};
+
+/*
+ * HDMI1 enable uses GPIO0_C4 on this board. Keep the inherited SDIO
+ * pwrseq from claiming the same pin in this HDMI1 display variant.
+ */
+&sdio_pwrseq {
+    status = "disabled";
+};
+
+&hdmi0 {
+    status = "okay";
+};
+
+&hdmi0_in_vp0 {
+    status = "okay";
+};
+
+&hdmi0_sound {
+    status = "okay";
+};
+
+&hdptxphy_hdmi0 {
+    status = "okay";
+};
+
+&route_hdmi0 {
+    status = "okay";
+    connect = <&vp0_out_hdmi0>;
+};
+
+&hdmi1 {
+    status = "okay";
+};
+
+&hdmi1_in_vp1 {
+    status = "okay";
+};
+
+&hdmi1_sound {
+    status = "okay";
+};
+
+&hdptxphy_hdmi1 {
+    status = "okay";
+};
+
+&route_hdmi1 {
+    status = "okay";
+    connect = <&vp1_out_hdmi1>;
+};
+
+&dsi0 {
+    status = "okay";
+};
+
+&dsi0_in_vp2 {
+    status = "okay";
+};
+
+&route_dsi0 {
+    status = "okay";
+    connect = <&vp2_out_dsi0>;
+};
+&dsi0_panel {
+	status = "okay";
+	panel-init-sequence = [
+		39 00 04 B9 FF 83 94
+		39 00 07 BA 63 03 68 6B B2 C0
+		15 00 02 36 01
+		39 00 0B B1 48 12 72 09 32 54 71 71 57 47
+		39 00 07 B2 00 80 64 0C 0D 2F
+		39 00 16 B4 73 74 73 74 73 74 01 0C 86 75 00 3F 73 74 73 74 73 74 01 0C 86
+		39 00 03 B6 6E 6E
+		39 00 22 D3 00 00 07 07 40 07 0C 00 08 10 08 00 08 54 15 0A 05 0A 02 15 06 05 06 47 44 0A 0A 4B 10 07 07 0C 40
+		39 00 2D D5 1C 1C 1D 1D 00 01 02 03 04 05 06 07 08 09 0A 0B 24 25 18 18 26 27 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 20 21 18 18 18 18
+		39 00 2D D6 1C 1C 1D 1D 07 06 05 04 03 02 01 00 0B 0A 09 08 21 20 18 18 27 26 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 25 24 18 18 18 18
+		39 00 3B E0 00 0A 15 1B 1E 21 24 22 47 56 65 66 6E 82 88 8B 9A 9D 98 A8 B9 5D 5C 61 66 6A 6F 7F 7F 00 0A 15 1B 1E 21 24 22 47 56 65 65 6E 81 87 8B 98 9D 99 A8 BA 5D 5D 62 67 6B 72 7F 7F
+		39 00 03 C0 1F 31
+		15 00 02 CC 03
+		15 00 02 D4 02
+		15 00 02 BD 02
+		39 00 0D D8 FF FF FF FF FF FF FF FF FF FF FF FF
+		15 00 02 BD 00
+		15 00 02 BD 01
+		15 00 02 B1 00
+		15 00 02 BD 00
+		39 00 08 BF 40 81 50 00 1A FC 01
+		15 00 02 C6 ED
+		05 64 01 11
+		05 78 01 29
+	];
+};
+
+&dsi0_timing0 {
+	clock-frequency = <65000000>;
+	hactive = <720>;
+	vactive = <1280>;
+	hfront-porch = <48>;
+	hsync-len = <8>;
+	hback-porch = <52>;
+	vfront-porch = <16>;
+	vsync-len = <6>;
+	vback-porch = <15>;
+	hsync-active = <0>;
+	vsync-active = <0>;
+	de-active = <0>;
+	pixelclk-active = <0>;
+};
+
+&backlight {
+    status = "okay";
+};
+&dsi0_touch {
+	touchscreen-size-x = <720>;
+	touchscreen-size-y = <1280>;
+	status = "okay";
+};
+
+&mipi_dcphy1 {
+	status = "okay";
+};
+
+&dp1 {
+	status = "disabled";
+};
+
+&dp1_in_vp2 {
+	status = "disabled";
+};
+
+&dp1_sound {
+	status = "disabled";
+};
+
+&vp3 {
+	assigned-clocks = <&cru DCLK_VOP3>;
+	assigned-clock-parents = <&cru PLL_V0PLL>;
+};
+
+&dsi1 {
+    status = "okay";
+};
+
+&dsi1_in_vp3 {
+    status = "okay";
+};
+
+&route_dsi1 {
+    status = "okay";
+    connect = <&vp3_out_dsi1>;
+};
+&dsi1_panel {
+	status = "okay";
+	panel-init-sequence = [
+		39 00 04 B9 FF 83 94
+		39 00 07 BA 63 03 68 6B B2 C0
+		15 00 02 36 01
+		39 00 0B B1 48 12 72 09 32 54 71 71 57 47
+		39 00 07 B2 00 80 64 0C 0D 2F
+		39 00 16 B4 73 74 73 74 73 74 01 0C 86 75 00 3F 73 74 73 74 73 74 01 0C 86
+		39 00 03 B6 6E 6E
+		39 00 22 D3 00 00 07 07 40 07 0C 00 08 10 08 00 08 54 15 0A 05 0A 02 15 06 05 06 47 44 0A 0A 4B 10 07 07 0C 40
+		39 00 2D D5 1C 1C 1D 1D 00 01 02 03 04 05 06 07 08 09 0A 0B 24 25 18 18 26 27 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 20 21 18 18 18 18
+		39 00 2D D6 1C 1C 1D 1D 07 06 05 04 03 02 01 00 0B 0A 09 08 21 20 18 18 27 26 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 18 25 24 18 18 18 18
+		39 00 3B E0 00 0A 15 1B 1E 21 24 22 47 56 65 66 6E 82 88 8B 9A 9D 98 A8 B9 5D 5C 61 66 6A 6F 7F 7F 00 0A 15 1B 1E 21 24 22 47 56 65 65 6E 81 87 8B 98 9D 99 A8 BA 5D 5D 62 67 6B 72 7F 7F
+		39 00 03 C0 1F 31
+		15 00 02 CC 03
+		15 00 02 D4 02
+		15 00 02 BD 02
+		39 00 0D D8 FF FF FF FF FF FF FF FF FF FF FF FF
+		15 00 02 BD 00
+		15 00 02 BD 01
+		15 00 02 B1 00
+		15 00 02 BD 00
+		39 00 08 BF 40 81 50 00 1A FC 01
+		15 00 02 C6 ED
+		05 64 01 11
+		05 78 01 29
+	];
+};
+
+&dsi1_timing0 {
+	clock-frequency = <65000000>;
+	hactive = <720>;
+	vactive = <1280>;
+	hfront-porch = <48>;
+	hsync-len = <8>;
+	hback-porch = <52>;
+	vfront-porch = <16>;
+	vsync-len = <6>;
+	vback-porch = <15>;
+	hsync-active = <0>;
+	vsync-active = <0>;
+	de-active = <0>;
+	pixelclk-active = <0>;
+};
+
+&backlight1 {
+    status = "okay";
+};
+&dsi1_touch {
+	touchscreen-size-x = <720>;
+	touchscreen-size-y = <1280>;
+	status = "okay";
+};

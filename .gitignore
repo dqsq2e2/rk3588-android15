@@ -1,0 +1,7 @@
+/rockdev/
+/wifi-modules/
+/RKTools/linux/Linux_Pack_Firmware/rockdev/Image/
+/RKTools/linux/Linux_Pack_Firmware/rockdev/package-file-tmp
+/RKTools/linux/Linux_Pack_Firmware/rockdev/update.img
+*.img.gz
+*.building

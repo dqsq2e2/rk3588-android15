@@ -1,0 +1,147 @@
+name: ATK-DLRK3588 Android 15 Cloud Build
+
+on:
+  push:
+    branches:
+      - master
+  repository_dispatch:
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: "选择要构建的内容"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - kernel
+          - android
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  BUILD_TARGET: ${{ inputs.build_target || 'all' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show environment
+        run: |
+          nproc
+          uname -a
+          free -h
+          df -h
+
+      - name: Prepare workspace and install dependencies
+        run: |
+          mnt_size=$(expr $(df -h /mnt | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 1)
+          root_size=$(expr $(df -h / | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 4)
+          sudo truncate -s "${mnt_size}"G /mnt/mnt.img
+          sudo truncate -s "${root_size}"G /root.img
+          sudo losetup /dev/loop6 /mnt/mnt.img
+          sudo losetup /dev/loop7 /root.img
+          sudo pvcreate /dev/loop6
+          sudo pvcreate /dev/loop7
+          sudo vgcreate github /dev/loop6 /dev/loop7
+          sudo lvcreate -n runner -l 100%FREE github
+          sudo mkfs.xfs /dev/github/runner
+          sudo mkdir -p /builder
+          sudo mount /dev/github/runner /builder
+          sudo chown -R runner:runner /builder
+          sudo apt-get update
+          sudo apt-get install -qq -y android-sdk-libsparse-utils attr device-tree-compiler zip u-boot-tools \
+            python-is-python3 build-essential gcc-aarch64-linux-gnu \
+            bc binutils-aarch64-linux-gnu bison bsdextrautils ca-certificates ccache \
+            clang coreutils cpio crossbuild-essential-arm64 curl \
+            dwarves e2fsprogs f2fs-tools fakeroot fdisk file flex gawk \
+            gcc-arm-linux-gnueabi gdisk git gzip jq kmod \
+            libbison-dev libelf-dev libfdt-dev libfl-dev libgmp3-dev liblz4-tool \
+            libmpc-dev libncurses-dev libpython3-dev libssl-dev lld llvm \
+            lz4 lzma lzop make mtools openssl p7zip-full parted patch \
+            pigz pkg-config pv python3 python3-dev python3-pip rsync sed \
+            swig tar unzip util-linux uuid-dev wget xfsprogs xxd xz-utils \
+            zlib1g-dev zstd mkbootimg
+          mkdir -p /builder/release
+          /bin/cp -a "${{ github.workspace }}"/* /builder/
+          clang --version
+          df -Th
+
+      - name: Build Kernel 6.1.118 & Out-of-Tree Wi-Fi Modules
+        if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel' }}
+        working-directory: /builder
+        run: |
+          set -xe
+          cd /builder/kernel-6.1
+          ./kdev-build-kernel.sh
+          TIMESTAMP=$(date +%Y%m%d)
+          cp boot.img /builder/release/boot.img
+          cp boot.img "/builder/release/boot-${TIMESTAMP}.img"
+          cp arch/arm64/boot/Image /builder/release/Image
+          cp arch/arm64/boot/dts/rockchip/rk3588-alientek-2hdmi.dtb /builder/release/rk3588-alientek-2hdmi.dtb
+          if [ -d /builder/wifi-modules ] && ls /builder/wifi-modules/*.ko >/dev/null 2>&1; then
+            tar -czf /builder/release/wifi-modules.tar.gz -C /builder/wifi-modules .
+          fi
+          (cd /builder/release && sha256sum boot.img Image rk3588-alientek-2hdmi.dtb wifi-modules.tar.gz > KERNEL_SHA256SUMS)
+          ls -lh /builder/release/
+
+      - name: Upload Kernel to Release
+        if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel' }}
+        uses: ncipollo/release-action@main
+        with:
+          tag: atk-dlrk3588_kernel
+          artifacts: |
+            /builder/release/boot*.img
+            /builder/release/Image
+            /builder/release/rk3588-alientek-2hdmi.dtb
+            /builder/release/wifi-modules.tar.gz
+            /builder/release/KERNEL_SHA256SUMS
+          allowUpdates: true
+          removeArtifacts: false
+          replacesArtifacts: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          body: |
+            # ATK-DLRK3588 Android 15 Kernel 6.1.118
+
+            - Source: ALIENTEK `atk-rk3588_android15_release_v1.0_20260722` (`kernel-6.1`, Linux 6.1.118)
+            - DTS: `rk3588-alientek-2hdmi`
+            - Includes matching stripped out-of-tree Wi-Fi & r8168 modules (`wifi-modules.tar.gz`)
+
+      - name: Build Android 15 Reference Update Image
+        if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'android' }}
+        working-directory: /builder
+        run: |
+          set -xe
+          sudo -E ./build-update.sh
+          TIMESTAMP=$(date +%Y%m%d)
+          cd /builder/rockdev
+          ls -alh ATK-DLRK3588-Android15-update.img
+          pigz -c ATK-DLRK3588-Android15-update.img > /builder/release/ATK-DLRK3588_Android15_update.img.gz
+          cp -a /builder/release/ATK-DLRK3588_Android15_update.img.gz "/builder/release/ATK-DLRK3588_Android15_update_${TIMESTAMP}.img.gz"
+          (cd /builder/release && sha256sum ATK-DLRK3588_Android15_update*.img.gz > ANDROID_SHA256SUMS)
+          ls -alh /builder/release/
+
+      - name: Upload Android 15 Update Image to Release
+        if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'android' }}
+        uses: ncipollo/release-action@main
+        with:
+          tag: atk-dlrk3588_android15
+          artifacts: |
+            /builder/release/ATK-DLRK3588_Android15_update*.img.gz
+            /builder/release/ANDROID_SHA256SUMS
+          allowUpdates: true
+          removeArtifacts: false
+          replacesArtifacts: true
+          makeLatest: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          body: |
+            # ATK-DLRK3588 Android 15 Reference Image
+
+            - Base userspace: ALIENTEK Android 15 (`AP4A.250205.002.C1`, API 35, 64-bit-only, ext4 super partitions)
+            - Kernel: Linux 6.1.118 (`rk3588-alientek-2hdmi`) + matching `vendor_dlkm` modules

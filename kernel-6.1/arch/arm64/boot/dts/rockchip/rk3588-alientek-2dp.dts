@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2026 Alientek Co., Ltd.
+ *
+ * DP0 + DP1 display baseline.
+ */
+
+/dts-v1/;
+
+#include "rk3588-alientek.dtsi"
+#include "rk3588-alientek-camera.dtsi"
+#include "rk3588-android.dtsi"
+
+/ {
+    model = "Alientek ATK-DLRK3588 2DP Board";
+    compatible = "alientek,atk-dlrk3588", "rockchip,rk3588";
+};
+
+&dp0 {
+    status = "okay";
+};
+
+&dp0_in_vp0 {
+    status = "okay";
+};
+
+&dp0_sound {
+    status = "okay";
+};
+
+&route_dp0 {
+    status = "okay";
+    connect = <&vp0_out_dp0>;
+};
+
+&spdif_tx2 {
+    status = "okay";
+};
+
+&dp1 {
+    status = "okay";
+};
+
+&dp1_in_vp1 {
+    status = "okay";
+};
+
+&dp1_sound {
+    status = "okay";
+};
+
+&route_dp1 {
+    status = "okay";
+    connect = <&vp1_out_dp1>;
+};
+
+&spdif_tx5 {
+    status = "okay";
+};

@@ -1,9 +1,9 @@
-name: ATK-DLRK3588 Android 15 Cloud Build
+name: SEAVO CB-A01-A Android 15
 
 on:
   push:
     branches:
-      - master
+      - seavo-cb-a01-a
   repository_dispatch:
   workflow_dispatch:
     inputs:
@@ -73,7 +73,7 @@ jobs:
           clang --version
           df -Th
 
-      - name: Build Kernel 6.1.118 & Out-of-Tree Wi-Fi Modules
+      - name: Build Kernel 6.1.118
         if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel' }}
         working-directory: /builder
         run: |
@@ -84,36 +84,53 @@ jobs:
           cp boot.img /builder/release/boot.img
           cp boot.img "/builder/release/boot-${TIMESTAMP}.img"
           cp arch/arm64/boot/Image /builder/release/Image
-          cp arch/arm64/boot/dts/rockchip/rk3588-alientek-2hdmi.dtb /builder/release/rk3588-alientek-2hdmi.dtb
-          if [ -d /builder/wifi-modules ] && ls /builder/wifi-modules/*.ko >/dev/null 2>&1; then
-            tar -czf /builder/release/wifi-modules.tar.gz -C /builder/wifi-modules .
-          fi
-          (cd /builder/release && sha256sum boot.img Image rk3588-alientek-2hdmi.dtb wifi-modules.tar.gz > KERNEL_SHA256SUMS)
-          ls -lh /builder/release/
+          cp arch/arm64/boot/dts/rockchip/rk3588-seavo-cb-a01-a.dtb /builder/release/rk3588-seavo-cb-a01-a.dtb
+          (cd /builder/release && sha256sum boot.img Image rk3588-seavo-cb-a01-a.dtb > KERNEL_SHA256SUMS)
 
       - name: Upload Kernel to Release
         if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel' }}
         uses: ncipollo/release-action@main
         with:
-          tag: atk-dlrk3588_kernel
+          tag: seavo-cb-a01-a_kernel
           artifacts: |
             /builder/release/boot*.img
             /builder/release/Image
-            /builder/release/rk3588-alientek-2hdmi.dtb
-            /builder/release/wifi-modules.tar.gz
+            /builder/release/rk3588-seavo-cb-a01-a.dtb
             /builder/release/KERNEL_SHA256SUMS
           allowUpdates: true
           removeArtifacts: false
           replacesArtifacts: true
           token: ${{ secrets.GITHUB_TOKEN }}
           body: |
-            # ATK-DLRK3588 Android 15 Kernel 6.1.118
+            # SEAVO CB-A01-A Android 15 Kernel 6.1.118
 
-            - Source: ALIENTEK `atk-rk3588_android15_release_v1.0_20260722` (`kernel-6.1`, Linux 6.1.118)
-            - DTS: `rk3588-alientek-2hdmi`
-            - Includes matching stripped out-of-tree Wi-Fi & r8168 modules (`wifi-modules.tar.gz`)
+      - name: Build DTB Only (for android-only target)
+        if: ${{ env.BUILD_TARGET == 'android' }}
+        working-directory: /builder
+        run: |
+          set -xe
+          cd /builder/kernel-6.1
+          make CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1 ARCH=arm64 rockchip_defconfig android-14.config rk3588.config seavo_cb_a01_a.config
+          make CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1 ARCH=arm64 -j$(nproc) rockchip/rk3588-seavo-cb-a01-a.dtb
+          cp arch/arm64/boot/dts/rockchip/rk3588-seavo-cb-a01-a.dtb /builder/release/rk3588-seavo-cb-a01-a.dtb
+          wget -q -O /builder/release/Image "https://github.com/${GITHUB_REPOSITORY}/releases/download/seavo-cb-a01-a_kernel/Image"
+          wget -q -O /builder/release/boot.img "https://github.com/${GITHUB_REPOSITORY}/releases/download/seavo-cb-a01-a_kernel/boot.img"
+          (cd /builder/release && sha256sum boot.img Image rk3588-seavo-cb-a01-a.dtb > KERNEL_SHA256SUMS)
 
-      - name: Build Android 15 Reference Update Image
+      - name: Upload Updated DTB to Kernel Release
+        if: ${{ env.BUILD_TARGET == 'android' }}
+        uses: ncipollo/release-action@main
+        with:
+          tag: seavo-cb-a01-a_kernel
+          artifacts: |
+            /builder/release/rk3588-seavo-cb-a01-a.dtb
+            /builder/release/KERNEL_SHA256SUMS
+          allowUpdates: true
+          removeArtifacts: false
+          replacesArtifacts: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Dual-Mode Android 15 Image (Mainline U-Boot)
         if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'android' }}
         working-directory: /builder
         run: |
@@ -121,27 +138,29 @@ jobs:
           sudo -E ./build-update.sh
           TIMESTAMP=$(date +%Y%m%d)
           cd /builder/rockdev
-          ls -alh ATK-DLRK3588-Android15-update.img
-          pigz -c ATK-DLRK3588-Android15-update.img > /builder/release/ATK-DLRK3588_Android15_update.img.gz
-          cp -a /builder/release/ATK-DLRK3588_Android15_update.img.gz "/builder/release/ATK-DLRK3588_Android15_update_${TIMESTAMP}.img.gz"
-          (cd /builder/release && sha256sum ATK-DLRK3588_Android15_update*.img.gz > ANDROID_SHA256SUMS)
+          ls -alh CB-A01-A-Android15.img
+          pigz -c CB-A01-A-Android15.img > /builder/release/CB-A01-A_Android15.img.gz
+          cp -a /builder/release/CB-A01-A_Android15.img.gz "/builder/release/CB-A01-A_Android15_${TIMESTAMP}.img.gz"
+          (cd /builder/release && sha256sum CB-A01-A_Android15*.img.gz > ANDROID_SHA256SUMS)
           ls -alh /builder/release/
 
-      - name: Upload Android 15 Update Image to Release
+      - name: Upload Android 15 to Release
         if: ${{ env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'android' }}
         uses: ncipollo/release-action@main
         with:
-          tag: atk-dlrk3588_android15
+          tag: seavo-cb-a01-a_android15
           artifacts: |
-            /builder/release/ATK-DLRK3588_Android15_update*.img.gz
+            /builder/release/CB-A01-A_Android15*.img.gz
             /builder/release/ANDROID_SHA256SUMS
           allowUpdates: true
           removeArtifacts: false
           replacesArtifacts: true
-          makeLatest: true
           token: ${{ secrets.GITHUB_TOKEN }}
           body: |
-            # ATK-DLRK3588 Android 15 Reference Image
+            # SEAVO CB-A01-A Android 15 (Mainline U-Boot, Dual-Mode)
 
-            - Base userspace: ALIENTEK Android 15 (`AP4A.250205.002.C1`, API 35, 64-bit-only, ext4 super partitions)
-            - Kernel: Linux 6.1.118 (`rk3588-alientek-2hdmi`) + matching `vendor_dlkm` modules
+            - Android 15 (`AP4A.250205.002.C1`, API 35, 64-bit-only) + Linux 6.1.118
+            - Mainline RKdev U-Boot (`seavo-cb-a01-a-v1-emmc-12.30-r1`), no recovery partition
+            - Single raw GPT image supporting both whole-disk LBA 0 flash and RKdev mapped flash
+            - Auto-expands userdata to full eMMC on first boot
+            - Built-in RTL8821CU Wi-Fi/BT (`0bda:c820`), ES8316 + HDMI0 audio, tri-display (HDMI1/HDMI2-LT9611/eDP-LVDS), 3xGbE (`seavo-phy-led` + `r8169`)

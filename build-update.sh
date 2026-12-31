@@ -1,18 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-WORKDIR="$(pwd)"
-PACK_DIR="${WORKDIR}/RKTools/linux/Linux_Pack_Firmware/rockdev"
-IMG_DIR="${PACK_DIR}/Image"
+WORKDIR=$(pwd)
 OUTPUT_DIR="${WORKDIR}/rockdev"
 REPO="${GITHUB_REPOSITORY:-dqsq2e2/rk3588-android15}"
-BASE_URL="${BASE_URL:-https://github.com/${REPO}/releases/download/android15_base_image}"
-KERNEL_URL="${KERNEL_URL:-https://github.com/${REPO}/releases/download/atk-dlrk3588_kernel}"
+BASE_URL="https://github.com/${REPO}/releases/download/android15_base_image"
+RKDEV_URL="https://github.com/dqsq2e2/RKdev-boards/releases/download/seavo-cb-a01-a-emmc-2026-v12.30-r1/seavo-cb-a01-a-v1-emmc-12.30-r1.zip"
 
-mkdir -p "${OUTPUT_DIR}" "${IMG_DIR}"
-chmod +x "${PACK_DIR}/afptool" "${PACK_DIR}/rkImageMaker" "${PACK_DIR}/gen-package-file.sh" "${PACK_DIR}/mkupdate.sh"
-
-WORK="$(mktemp -d /builder/a15pack.XXXXXXXX 2>/dev/null || mktemp -d /var/tmp/a15pack.XXXXXXXX)"
+mkdir -p "${OUTPUT_DIR}"
+WORK=$(mktemp -d /builder/dualmode.XXXXXXXX 2>/dev/null || mktemp -d /var/tmp/dualmode.XXXXXXXX)
 LOOPS=()
 cleanup() {
     for m in "${WORK}/mnt"/*; do
@@ -25,40 +21,69 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== 1. Gather Android 15 base partitions & freshly built kernel artifacts ==="
-for f in MiniLoaderAll.bin parameter.txt uboot.img misc.img dtbo.img vbmeta.img recovery.img baseparameter.img super.img; do
-    if [ ! -f "${IMG_DIR}/${f}" ]; then
-        wget -q -c -O "${IMG_DIR}/${f}" "${BASE_URL}/${f}"
-    fi
+mkdir -p "${WORK}/dl" "${WORK}/ramdisk" "${WORK}/mnt"
+
+echo "=== 1. Gather CB-A01-A kernel, DTB, RKdev mainline U-Boot, and Android 15 base partitions ==="
+if [ -f /builder/release/Image ] && [ -f /builder/release/rk3588-seavo-cb-a01-a.dtb ]; then
+    cp -a /builder/release/Image "${WORK}/dl/Image"
+    cp -a /builder/release/rk3588-seavo-cb-a01-a.dtb "${WORK}/dl/rk3588-seavo-cb-a01-a.dtb"
+    cp -a /builder/release/boot.img "${WORK}/dl/boot.img"
+else
+    wget -q -c -O "${WORK}/dl/Image" "https://github.com/${REPO}/releases/download/seavo-cb-a01-a_kernel/Image"
+    wget -q -c -O "${WORK}/dl/rk3588-seavo-cb-a01-a.dtb" "https://github.com/${REPO}/releases/download/seavo-cb-a01-a_kernel/rk3588-seavo-cb-a01-a.dtb"
+    wget -q -c -O "${WORK}/dl/boot.img" "https://github.com/${REPO}/releases/download/seavo-cb-a01-a_kernel/boot.img"
+fi
+
+wget -q -c -O "${WORK}/dl/rkdev.zip" "${RKDEV_URL}"
+
+for part in misc.img dtbo.img vbmeta.img recovery.img baseparameter.img super.img; do
+    wget -q -c -O "${WORK}/dl/${part}" "${BASE_URL}/${part}"
 done
 
-if [ -f /builder/release/boot.img ]; then
-    cp -f /builder/release/boot.img "${IMG_DIR}/boot.img"
-elif [ -f "${WORKDIR}/kernel-6.1/boot.img" ]; then
-    cp -f "${WORKDIR}/kernel-6.1/boot.img" "${IMG_DIR}/boot.img"
-else
-    wget -q -c -O "${IMG_DIR}/boot.img" "${KERNEL_URL}/boot.img"
-fi
+echo "=== 2. Build static ARM64 userdata GPT auto-expander & patch Android 15 ramdisk ==="
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static -o "${WORK}/grow-userdata" "${WORKDIR}/update-template/grow-userdata.c"
+aarch64-linux-gnu-strip "${WORK}/grow-userdata"
 
-MOD_SRC=""
-if [ -f /builder/release/wifi-modules.tar.gz ]; then
-    mkdir -p "${WORK}/mods"
-    tar -xzf /builder/release/wifi-modules.tar.gz -C "${WORK}/mods"
-    MOD_SRC="${WORK}/mods"
-elif [ -d "${WORKDIR}/wifi-modules" ]; then
-    MOD_SRC="${WORKDIR}/wifi-modules"
-else
-    if wget -q -O "${WORK}/wifi-modules.tar.gz" "${KERNEL_URL}/wifi-modules.tar.gz" 2>/dev/null; then
-        mkdir -p "${WORK}/mods"
-        tar -xzf "${WORK}/wifi-modules.tar.gz" -C "${WORK}/mods"
-        MOD_SRC="${WORK}/mods"
-    fi
-fi
+(cd "${WORK}/ramdisk" && gzip -dc "${WORKDIR}/kernel-6.1/ramdisk.img" | cpio -idmu --quiet)
+test -x "${WORK}/ramdisk/init"
+mv "${WORK}/ramdisk/init" "${WORK}/ramdisk/init.real"
+install -m 0750 "${WORK}/grow-userdata" "${WORK}/ramdisk/init"
 
-if [ -n "${MOD_SRC}" ] && ls "${MOD_SRC}"/*.ko >/dev/null 2>&1; then
-    echo "=== 2. Refresh matching kernel modules in super.img (vendor_dlkm) ==="
-    simg2img "${IMG_DIR}/super.img" "${WORK}/super.raw"
-    python3 - "${WORK}/super.raw" "${WORK}/lp.env" <<'PY'
+python3 - "${WORK}/ramdisk/fstab.rk30board" "${WORK}/ramdisk/system/etc/ramdisk/build.prop" <<'PY'
+from pathlib import Path
+import re, sys
+
+p = Path(sys.argv[1])
+s = p.read_text()
+s = re.sub(r",inlinecrypt\b", "", s)
+s = re.sub(r",fileencryption=[^,\s]+", "", s)
+s = re.sub(r",keydirectory=[^,\s]+", "", s)
+p.write_text(s)
+
+rp = Path(sys.argv[2])
+if rp.is_file():
+    rs = rp.read_text()
+    rs = re.sub(r"^ro\.product\.bootimage\.brand=.*$", "ro.product.bootimage.brand=SEAVO", rs, flags=re.M)
+    rs = re.sub(r"^ro\.product\.bootimage\.manufacturer=.*$", "ro.product.bootimage.manufacturer=SEAVO", rs, flags=re.M)
+    rs = re.sub(r"^ro\.product\.bootimage\.model=.*$", "ro.product.bootimage.model=CB-A01-A", rs, flags=re.M)
+    rs = re.sub(r"^ro\.product\.bootimage\.device=.*$", "ro.product.bootimage.device=cb_a01_a", rs, flags=re.M)
+    rs = re.sub(r"^ro\.product\.bootimage\.name=.*$", "ro.product.bootimage.name=cb_a01_a", rs, flags=re.M)
+    for src_tok, dst_tok in (
+        ("Alientek", "SEAVO"), ("alientek", "seavo"), ("alient", "seavo"),
+        ("ATK-DLRK3588", "CB-A01-A"), ("ATK_DLRK3588", "cb_a01_a"),
+    ):
+        rs = rs.replace(src_tok, dst_tok)
+    rp.write_text(rs)
+    print("Updated ramdisk build.prop identity to SEAVO CB-A01-A")
+PY
+
+(cd "${WORK}/ramdisk" && find . | sort | cpio -o -H newc --quiet | gzip -n -9 > "${WORK}/ramdisk.img")
+ls -lh "${WORK}/ramdisk.img"
+
+echo "=== 3. Unsparse super.img & patch branding, firmware, Wi-Fi/BT, OP-TEE/FBE, and HWC ==="
+simg2img "${WORK}/dl/super.img" "${WORK}/super.raw"
+
+python3 - "${WORK}/super.raw" "${WORK}/lp.env" <<'PY'
 import struct, sys
 from pathlib import Path
 with open(sys.argv[1], "rb") as f:
@@ -69,90 +94,424 @@ with open(sys.argv[1], "rb") as f:
     e_off, e_cnt, e_esz = struct.unpack_from("<III", m, 92)
     extents = [struct.unpack_from("<QIQI", m, hdr_sz + e_off + i * e_esz) for i in range(e_cnt)]
     lines = []
+    targets = ("system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm", "odm", "odm_dlkm", "product")
     for i in range(p_cnt):
         pb = hdr_sz + p_off + i * p_esz
         name = m[pb:pb+36].split(b"\0", 1)[0].decode("ascii", "replace")
         _, first_ext, num_ext, _ = struct.unpack_from("<IIII", m, pb+36)
-        if name == "vendor_dlkm" and num_ext == 1:
+        if name in targets and num_ext == 1:
             sec_cnt, _, start_sec, _ = extents[first_ext]
-            lines.append(f"LP_vendor_dlkm_OFF={start_sec * 512}")
-            lines.append(f"LP_vendor_dlkm_SZ={sec_cnt * 512}")
+            lines.append(f"LP_{name}_OFF={start_sec * 512}")
+            lines.append(f"LP_{name}_SZ={sec_cnt * 512}")
     Path(sys.argv[2]).write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 PY
-    source "${WORK}/lp.env"
-    if [ -n "${LP_vendor_dlkm_OFF:-}" ]; then
-        vloop="$(losetup --find --show --offset "${LP_vendor_dlkm_OFF}" --sizelimit "${LP_vendor_dlkm_SZ}" "${WORK}/super.raw")"
-        LOOPS+=("${vloop}")
-        mkdir -p "${WORK}/mnt/vendor_dlkm"
-        mount -o rw "${vloop}" "${WORK}/mnt/vendor_dlkm"
-        df -h "${WORK}/mnt/vendor_dlkm"
-        python3 - "${MOD_SRC}" "${WORK}/mnt/vendor_dlkm/lib/modules" <<'PY'
-import os, shutil, subprocess, sys
+source "${WORK}/lp.env"
+
+BUILD_YMD=$(date +%Y%m%d)
+
+for lp_part in system system_dlkm system_ext odm odm_dlkm product vendor_dlkm; do
+    off_var="LP_${lp_part}_OFF"
+    sz_var="LP_${lp_part}_SZ"
+    if [ -z "${!off_var:-}" ]; then continue; fi
+    ploop=$(losetup --find --show --offset "${!off_var}" --sizelimit "${!sz_var}" "${WORK}/super.raw")
+    LOOPS+=("$ploop")
+    pfs=$(blkid -o value -s TYPE "$ploop" || true)
+    if [ "$pfs" = "ext4" ]; then
+        mkdir -p "${WORK}/mnt/${lp_part}"
+        mount -o rw "$ploop" "${WORK}/mnt/${lp_part}"
+        python3 - "${WORK}/mnt/${lp_part}" "${lp_part}" "${BUILD_YMD}" <<'PY'
+import re, sys
 from pathlib import Path
 
-mod_src = Path(sys.argv[1])
-mod_dst = Path(sys.argv[2])
+root = Path(sys.argv[1])
+part = sys.argv[2]
+ymd = sys.argv[3]
 
-ref_ko = next(mod_dst.glob("*.ko"), None)
-sectx = ""
-if ref_ko:
+def write_no_grow(path: Path, new_text: str):
+    old_bytes = path.read_bytes()
+    max_bytes = ((len(old_bytes) + 4095) // 4096) * 4096
+    data = new_text.encode()
+    if len(data) > max_bytes:
+        lines = new_text.splitlines(keepends=True)
+        out = []
+        excess = len(data) - max_bytes
+        for ln in lines:
+            if excess > 0 and ln.lstrip().startswith("#"):
+                excess -= len(ln.encode())
+                continue
+            out.append(ln)
+        data = "".join(out).encode()
+        assert len(data) <= max_bytes, f"{path}: grew past block boundary {len(data)} > {max_bytes}"
+    with path.open("r+b") as f:
+        f.write(data)
+        f.truncate(len(data))
+
+for rel in ("build.prop", "etc/build.prop", "system/build.prop"):
+    bp = root / rel
+    if not bp.is_file():
+        continue
+    s = bp.read_text()
+    s2 = re.sub(r"^(ro\.product\.[a-z_]+\.brand)=.*$", r"\1=SEAVO", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.product\.[a-z_]+\.manufacturer)=.*$", r"\1=SEAVO", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.product\.[a-z_]+\.model)=.*$", r"\1=CB-A01-A", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.product\.[a-z_]+\.device)=.*$", r"\1=cb_a01_a", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.product\.[a-z_]+\.name)=.*$", r"\1=cb_a01_a", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.build\.product)=.*$", r"\1=cb_a01_a", s, flags=re.M)
+    s2 = re.sub(r"^(ro\.build\.display\.id)=.*$", rf"\1=CB-A01-A-android-15-v{ymd}", s, flags=re.M)
+    for src_tok, dst_tok in (
+        ("Alientek", "SEAVO"), ("alientek", "seavo"), ("alient", "seavo"),
+        ("ATK-DLRK3588", "CB-A01-A"), ("ATK_DLRK3588", "cb_a01_a"),
+    ):
+        s2 = s2.replace(src_tok, dst_tok)
+    if s2 != s:
+        write_no_grow(bp, s2)
+        print(f"Patched {part}/{rel} in-place ({len(s)} -> {len(bp.read_bytes())} B)")
+PY
+        if [ "$lp_part" = "vendor_dlkm" ] && [ -f "${WORK}/mnt/${lp_part}/lib/modules/modules.load" ]; then
+            : > "${WORK}/mnt/${lp_part}/lib/modules/modules.load"
+        fi
+        sync
+        umount "${WORK}/mnt/${lp_part}"
+        e2fsck -fy "$ploop" || [ "$?" = 1 ]
+    fi
+    losetup -d "$ploop"
+    LOOPS=()
+done
+
+if [ -n "${LP_vendor_OFF:-}" ]; then
+    vloop=$(losetup --find --show --offset "${LP_vendor_OFF}" --sizelimit "${LP_vendor_SZ}" "${WORK}/super.raw")
+    LOOPS+=("$vloop")
+    vfs=$(blkid -o value -s TYPE "$vloop" || true)
+    echo "Android 15 vendor filesystem: ${vfs}"
+    if [ "$vfs" = "ext4" ]; then
+        mkdir -p "${WORK}/mnt/vendor"
+        mount -o rw "$vloop" "${WORK}/mnt/vendor"
+        df -h "${WORK}/mnt/vendor"
+        ls -la "${WORK}/mnt/vendor/lib64/libbt-vendor"* "${WORK}/mnt/vendor/etc/firmware/rtl8821c_"* 2>/dev/null || true
+
+        python3 - "${WORK}/mnt/vendor" "${WORKDIR}/update-template/firmware" "${BUILD_YMD}" <<'PY'
+import os, re, subprocess, sys
+from pathlib import Path
+
+vendor = Path(sys.argv[1])
+fw_src = Path(sys.argv[2])
+ymd = sys.argv[3]
+
+def free_bytes(path: Path) -> int:
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+def write_inplace(path: Path, data: bytes):
+    with path.open("r+b") as f:
+        f.write(data)
+        f.truncate(len(data))
+
+def copy_selinux_from(ref: Path, dst: Path):
     try:
-        sectx = subprocess.check_output(
-            ["getfattr", "--only-values", "-n", "security.selinux", str(ref_ko)],
+        ctx = subprocess.check_output(
+            ["getfattr", "--only-values", "-n", "security.selinux", str(ref)],
             stderr=subprocess.DEVNULL,
-        ).decode("utf-8", "ignore").rstrip("\x00")
+        )
+        if ctx:
+            subprocess.run(
+                ["setfattr", "-n", "security.selinux", "-v", ctx.decode("utf-8", "ignore").rstrip("\x00"), str(dst)],
+                check=False,
+            )
     except Exception:
         pass
 
-# Remove all pre-existing .ko files first so old vermagic modules are never left behind
-for old_ko in list(mod_dst.glob("*.ko")):
-    old_ko.unlink()
+def install_file(src: Path, dst: Path, ref_ctx: Path = None):
+    data = src.read_bytes()
+    if dst.is_file():
+        write_inplace(dst, data)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        os.chmod(dst, 0o644)
+        if ref_ctx and ref_ctx.is_file():
+            copy_selinux_from(ref_ctx, dst)
+    print(f"Installed {dst.relative_to(vendor)} ({len(data)} B)")
 
-# Prioritize ATK-DLRK3588 primary modules first, then remaining out-of-tree modules that fit
-priority = ["r8168.ko", "8733bu.ko", "8852be.ko"]
-available = {p.name: p for p in sorted(mod_src.glob("*.ko"))}
-order = [n for n in priority if n in available] + [n for n in sorted(available) if n not in priority]
+fw_dir = vendor / "etc/firmware"
+if fw_dir.is_dir() and free_bytes(vendor) < 256 * 1024:
+    for pattern in ("fw_bcm43752*", "fw_bcm4359*", "fw_bcm4356*", "fw_bcm43456*", "fw_bcm43455*", "fw_cyw*", "fmacfw_8800*"):
+        for cand in sorted(fw_dir.glob(pattern)):
+            if cand.is_file():
+                sz = cand.stat().st_size
+                cand.unlink()
+                print(f"Freed unused firmware {cand.name} ({sz} B)")
+                if free_bytes(vendor) >= 256 * 1024:
+                    break
+        if free_bytes(vendor) >= 256 * 1024:
+            break
 
-installed = []
-for name in order:
-    src = available[name]
-    sz = src.stat().st_size
-    st = os.statvfs(mod_dst)
-    avail_bytes = st.f_bavail * st.f_frsize
-    if sz + 32768 > avail_bytes:
-        print(f"SKIP {name} ({sz} B): insufficient space in vendor_dlkm ({avail_bytes} B free)")
-        continue
-    dst = mod_dst / name
-    shutil.copyfile(src, dst)
-    os.chmod(dst, 0o644)
-    if sectx:
-        subprocess.run(["setfattr", "-n", "security.selinux", "-v", sectx, str(dst)], check=False)
-    installed.append(name)
-    print(f"Updated vendor_dlkm/lib/modules/{name} ({sz} B)")
+assert (vendor / "lib64/libbt-vendor-realtek.so").is_file(), "missing libbt-vendor-realtek.so"
+assert (vendor / "etc/firmware/rtl8821c_fw").is_file(), "missing rtl8821c_fw"
+assert (vendor / "etc/firmware/rtl8821c_config").is_file(), "missing rtl8821c_config"
 
-ml = mod_dst / "modules.load"
-if ml.is_file():
-    existing = [ln.strip() for ln in ml.read_text().splitlines() if ln.strip()]
-    kept = [n for n in existing if n in installed] + [n for n in installed if n not in existing]
-    ml.write_text("\n".join(kept) + "\n")
-    print("Updated modules.load:", kept)
+fw_ref = next((p for p in fw_dir.glob("*") if p.is_file()), None)
+install_file(fw_src / "rtl8168h-2.fw", fw_dir / "rtl_nic/rtl8168h-2.fw", fw_ref)
+
+ctrl_so = vendor / "lib64/librkwifi-ctrl.so"
+if ctrl_so.is_file():
+    raw = ctrl_so.read_bytes()
+    if b"0bda:c820" in raw:
+        print("lib64/librkwifi-ctrl.so already contains 0bda:c820 natively")
+    elif b"0bda:c82c" in raw and b"RTL8822CU" in raw:
+        patched = raw.replace(b"0bda:c82c", b"0bda:c820").replace(b"RTL8822CU", b"RTL8821CU")
+        assert len(patched) == len(raw)
+        write_inplace(ctrl_so, patched)
+        print("Patched lib64/librkwifi-ctrl.so in-place for RTL8821CU (0bda:c820)")
+
+insmod_cfg = vendor / "etc/init.insmod.cfg"
+if insmod_cfg.is_file():
+    write_inplace(insmod_cfg, b"# CB-A01-A drivers are built into kernel\n")
+    print("Cleared vendor/etc/init.insmod.cfg")
+
+mount_rc = vendor / "etc/init/hw/init.mount_all.rc"
+if mount_rc.is_file():
+    s = mount_rc.read_text()
+    s2 = re.sub(r"^([ \t]*exec_start wait_for_optee)", r"#\1", s, flags=re.M)
+    s2 = re.sub(r"^([ \t]*start tee-supplicant)", r"#\1", s2, flags=re.M)
+    if s2 != s:
+        write_inplace(mount_rc, s2.encode())
+        print("Commented out wait_for_optee and tee-supplicant in init.mount_all.rc")
+
+tee_rc = vendor / "etc/init/init.tee-supplicant.rc"
+if tee_rc.is_file():
+    s = tee_rc.read_text()
+    s2 = re.sub(r"^([ \t]*start tee-supplicant)", r"#\1", s, flags=re.M)
+    if "disabled" not in s2:
+        s2 = re.sub(r"^(service tee-supplicant .*)$", r"\1\n    disabled", s2, flags=re.M)
+    if s2 != s:
+        write_inplace(tee_rc, s2.encode())
+        print("Disabled tee-supplicant respawn in init.tee-supplicant.rc")
+
+fstab = vendor / "etc/fstab.rk30board"
+if fstab.is_file():
+    s = fstab.read_text()
+    s2 = re.sub(r",inlinecrypt\b", "", s)
+    s2 = re.sub(r",fileencryption=[^,\s]+", "", s2)
+    s2 = re.sub(r",keydirectory=[^,\s]+", "", s2)
+    if s2 != s:
+        write_inplace(fstab, s2.encode())
+        print("Removed FBE/inlinecrypt flags from vendor fstab.rk30board")
+
+bprop = vendor / "build.prop"
+if bprop.is_file():
+    s = bprop.read_text()
+    for key, val in [
+        ("ro.product.vendor.brand", "SEAVO"),
+        ("ro.product.vendor.manufacturer", "SEAVO"),
+        ("ro.product.vendor.model", "CB-A01-A"),
+        ("ro.product.vendor.device", "cb_a01_a"),
+        ("ro.product.vendor.name", "cb_a01_a"),
+        ("ro.build.display.id", f"CB-A01-A-android-15-v{ymd}"),
+        ("ro.rk.btchip", "realtek"),
+        ("vendor.hwc.device.primary", "HDMI-A,DSI,eDP"),
+        ("vendor.hwc.device.extend", "DSI,eDP,HDMI-A"),
+    ]:
+        if re.search(rf"^{re.escape(key)}=", s, flags=re.M):
+            s = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={val}", s, flags=re.M)
+        else:
+            if "# end of file" in s:
+                s = s.replace("# end of file", f"{key}={val}\n# end of file", 1)
+            else:
+                s = s.rstrip("\n") + f"\n{key}={val}\n"
+    for src_tok, dst_tok in (
+        ("Alientek", "SEAVO"), ("alientek", "seavo"), ("alient", "seavo"),
+        ("ATK-DLRK3588", "CB-A01-A"), ("ATK_DLRK3588", "cb_a01_a"),
+    ):
+        s = s.replace(src_tok, dst_tok)
+    write_inplace(bprop, s.encode())
+    print("Updated vendor build.prop identity (SEAVO CB-A01-A) and HWC display priority")
 PY
-        df -h "${WORK}/mnt/vendor_dlkm"
         sync
-        umount "${WORK}/mnt/vendor_dlkm"
-        e2fsck -fy "${vloop}" || [ "$?" = 1 ]
-        losetup -d "${vloop}"
-        LOOPS=()
-        echo "Re-sparsifying updated super.img..."
-        img2simg "${WORK}/super.raw" "${IMG_DIR}/super.img"
-        rm -f "${WORK}/super.raw"
+        umount "${WORK}/mnt/vendor"
+        e2fsck -fy "$vloop" || [ "$?" = 1 ]
     fi
+    losetup -d "$vloop"
+    LOOPS=()
 fi
 
-echo "=== 3. Pack Rockchip update.img ==="
-ls -lh "${IMG_DIR}"
-cd "${PACK_DIR}"
-./mkupdate.sh rk3588 Image
-mv -f "${PACK_DIR}/update.img" "${OUTPUT_DIR}/ATK-DLRK3588-Android15-update.img"
-ls -lh "${OUTPUT_DIR}/ATK-DLRK3588-Android15-update.img"
+echo "=== 4. Create dual-mode GPT layout (no RKdev recovery partition) ==="
+SUPER_MIB=$(( ($(stat -c '%s' "${WORK}/super.raw") + 1048575) / 1048576 ))
+
+OUT_IMG="${OUTPUT_DIR}/CB-A01-A-Android15.img"
+DRAFT="${OUT_IMG}.building"
+rm -f "${DRAFT}" "${OUT_IMG}"
+
+python3 - "${DRAFT}" "${WORK}/part_map.env" "${SUPER_MIB}" <<'PY'
+import subprocess, sys
+from pathlib import Path
+
+draft, map_out = map(Path, sys.argv[1:3])
+super_mib = int(sys.argv[3])
+
+parts = [
+    ("android_boot",   64),
+    ("security",        4),
+    ("uboot",           4),
+    ("trust",           4),
+    ("misc",            4),
+    ("dtbo",            4),
+    ("vbmeta",          1),
+    ("boot",           64),
+    ("recovery",       96),
+    ("backup",          4),
+    ("cache",         128),
+    ("metadata",       64),
+    ("frp",             1),
+    ("baseparameter",   1),
+    ("super",    super_mib),
+    ("userdata",       64),
+]
+cur = 65536  # 32 MiB
+layout = []
+for idx, (name, mib) in enumerate(parts, 1):
+    sectors = mib * 2048
+    start = cur
+    end = cur + sectors - 1
+    layout.append((idx, name, start, end, sectors))
+    cur = end + 1
+
+total_sectors = cur + 2048
+subprocess.run(["truncate", "-s", str(total_sectors * 512), str(draft)], check=True)
+cmd = ["sgdisk", "-o"]
+for idx, name, start, end, _ in layout:
+    cmd += ["-n", f"{idx}:{start}:{end}", "-t", f"{idx}:8300", "-c", f"{idx}:{name}"]
+cmd.append(str(draft))
+subprocess.run(cmd, check=True)
+
+lines = []
+for idx, name, start, end, sectors in layout:
+    lines.append(f"PART_{name}_START={start}")
+    lines.append(f"PART_{name}_SECTORS={sectors}")
+map_out.write_text("\n".join(lines) + "\n")
+print(f"Created GPT layout: {len(layout)} partitions, total {total_sectors*512/1048576:.1f} MiB")
+PY
+source "${WORK}/part_map.env"
+
+echo "=== 5. Embed SEAVO CB-A01-A RKdev mainline U-Boot [0x8000, 16 MiB) + redundant env ==="
+python3 - "${WORK}/dl/rkdev.zip" "${DRAFT}" <<'PY'
+import hashlib, json, subprocess, sys, tempfile, zipfile, zlib
+from pathlib import Path
+
+pkg, image = map(Path, sys.argv[1:3])
+with zipfile.ZipFile(pkg) as zf:
+    manifest_name, = (n for n in zf.namelist() if n.endswith(".json"))
+    manifest = json.loads(zf.read(manifest_name))
+    layout = manifest["layout"]
+    assert (layout["board_id"], layout["revision"], layout["profile"]) == ("seavo-cb-a01-a", "v1", "emmc")
+    loader_start, loader_limit, env_size = 0x8000, 0x1000000, 0x20000
+    env_offsets = (loader_limit, loader_limit + env_size)
+    parts = json.loads(subprocess.check_output(["sfdisk", "--json", str(image)]))["partitiontable"]["partitions"]
+    assert len(parts) >= 1 and parts[0]["start"] == 65536
+    extent, = (e for e in manifest["extents"] if e["kind"] == "loader")
+    size = extent["length"]
+    with zf.open(manifest["image"]["name"]) as s:
+        s.seek(loader_start)
+        loader = s.read(loader_limit - loader_start)
+        bank = s.read(env_size)
+
+assert len(loader) == loader_limit - loader_start and not any(loader[size:])
+assert hashlib.sha256(loader[:size]).hexdigest() == extent["sha256"]
+assert len(bank) == env_size and zlib.crc32(bank[5:]) == int.from_bytes(bank[:4], "little")
+env = dict(r.split(b"=", 1) for r in bank[5:].split(b"\0\0", 1)[0].split(b"\0"))
+assert env[b"bootcmd"] == b"rkdevboot" and env[b"rkdev_layout"] == layout["layout_id"].encode("ascii")
+with tempfile.TemporaryDirectory() as td:
+    src = Path(td) / "env.txt"
+    src.write_bytes(b"\n".join(k + b"=" + v for k, v in env.items()) + b"\n")
+    out = Path(td) / "env.bin"
+    subprocess.run(["mkenvimage", "-r", "-s", str(env_size), "-o", str(out), str(src)], check=True)
+    bank = out.read_bytes()
+
+with image.open("r+b") as target:
+    target.seek(loader_start); target.write(loader)
+    for off in env_offsets:
+        target.seek(off); target.write(bank)
+    target.flush()
+print(f"Embedded verified SEAVO CB-A01-A RKdev {manifest['sources']['version']} mainline U-Boot {extent['sha256']}")
+PY
+
+echo "=== 6. Populate android_boot (p1) with Image, ramdisk.img, DTB, extlinux.conf, boot.scr ==="
+CMDLINE="console=ttyFIQ0 earlycon=uart8250,mmio32,0xfeb50000 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 printk.devkmsg=on kvm-arm.mode=none androidboot.console=ttyFIQ0 androidboot.wificountrycode=CN androidboot.hardware=rk30board androidboot.boot_devices=fe2e0000.mmc androidboot.selinux=permissive androidboot.verifiedbootstate=orange androidboot.storagemedia=emmc androidboot.mode=normal androidboot.serialno=CBA01A0001"
+boot_partuuid=$(sgdisk -i 1 "${DRAFT}" | awk '/Partition unique GUID:/ {print tolower($4)}')
+
+ab_loop=$(losetup --find --show --offset $((PART_android_boot_START*512)) --sizelimit $((PART_android_boot_SECTORS*512)) "${DRAFT}")
+LOOPS+=("$ab_loop")
+mkfs.ext4 -q -F -L CBA01A_ABOOT "$ab_loop"
+mkdir -p "${WORK}/mnt/aboot"
+mount "$ab_loop" "${WORK}/mnt/aboot"
+
+install -m 0644 "${WORK}/dl/Image" "${WORK}/mnt/aboot/Image"
+install -m 0644 "${WORK}/ramdisk.img" "${WORK}/mnt/aboot/ramdisk.img"
+install -m 0644 "${WORK}/dl/rk3588-seavo-cb-a01-a.dtb" "${WORK}/mnt/aboot/rk3588-seavo-cb-a01-a.dtb"
+
+mkdir -p "${WORK}/mnt/aboot/extlinux"
+cat > "${WORK}/mnt/aboot/extlinux/extlinux.conf" <<EOF
+TIMEOUT 10
+DEFAULT cb-a01-a-android15
+LABEL cb-a01-a-android15
+  MENU LABEL SEAVO CB-A01-A Android 15
+  LINUX /Image
+  INITRD /ramdisk.img
+  FDT /rk3588-seavo-cb-a01-a.dtb
+  APPEND ${CMDLINE}
+EOF
+
+cat > "${WORK}/mnt/aboot/boot.cmd" <<EOF
+# SEAVO CB-A01-A dual-mode Android 15 boot script (direct LBA0 p1 or RKdev-mapped p2)
+setenv aboot_part
+part list \${devtype} \${devnum} cb_parts || exit 1
+for p in \${cb_parts}; do
+    if part uuid \${devtype} \${devnum}:\${p} cb_cand; then
+        if test "\${cb_cand}" = "${boot_partuuid}"; then
+            setenv aboot_part \${p}
+        fi
+    fi
+done
+if test -z "\${aboot_part}"; then
+    echo "SEAVO CB-A01-A android_boot partition not found"
+    exit 1
+fi
+setenv bootargs "${CMDLINE}"
+load \${devtype} \${devnum}:\${aboot_part} \${kernel_addr_r} /Image || exit 1
+load \${devtype} \${devnum}:\${aboot_part} \${ramdisk_addr_r} /ramdisk.img || exit 1
+setenv initrd_sz \${filesize}
+load \${devtype} \${devnum}:\${aboot_part} \${fdt_addr_r} /rk3588-seavo-cb-a01-a.dtb || exit 1
+booti \${kernel_addr_r} \${ramdisk_addr_r}:\${initrd_sz} \${fdt_addr_r}
+EOF
+mkimage -C none -A arm -T script -d "${WORK}/mnt/aboot/boot.cmd" "${WORK}/mnt/aboot/boot.scr" >/dev/null
+sync
+umount "${WORK}/mnt/aboot"
+e2fsck -fn "$ab_loop"
+losetup -d "$ab_loop"
+LOOPS=()
+
+echo "=== 7. Write Android partition payloads ==="
+write_raw() {
+    local src=$1 start=$2 max_sec=$3
+    local sz
+    sz=$(stat -c '%s' "$src")
+    test "$sz" -le "$((max_sec * 512))"
+    dd if="$src" of="${DRAFT}" bs=4M oflag=seek_bytes seek="$((start * 512))" conv=notrunc status=none
+}
+write_raw "${WORK}/dl/misc.img"          "$PART_misc_START"          "$PART_misc_SECTORS"
+write_raw "${WORK}/dl/dtbo.img"          "$PART_dtbo_START"          "$PART_dtbo_SECTORS"
+write_raw "${WORK}/dl/vbmeta.img"        "$PART_vbmeta_START"        "$PART_vbmeta_SECTORS"
+write_raw "${WORK}/dl/boot.img"          "$PART_boot_START"          "$PART_boot_SECTORS"
+write_raw "${WORK}/dl/recovery.img"      "$PART_recovery_START"      "$PART_recovery_SECTORS"
+write_raw "${WORK}/dl/baseparameter.img" "$PART_baseparameter_START" "$PART_baseparameter_SECTORS"
+write_raw "${WORK}/super.raw"            "$PART_super_START"         "$PART_super_SECTORS"
+
+cloop=$(losetup --find --show --offset $((PART_cache_START*512)) --sizelimit $((PART_cache_SECTORS*512)) "${DRAFT}")
+LOOPS+=("$cloop")
+mkfs.ext4 -q -F -L cache "$cloop"
+losetup -d "$cloop"
+LOOPS=()
+
+sgdisk -v "${DRAFT}"
+mv -f -- "${DRAFT}" "${OUT_IMG}"
+ls -lh "${OUT_IMG}"

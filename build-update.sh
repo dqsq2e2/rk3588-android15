@@ -87,24 +87,57 @@ PY
         mkdir -p "${WORK}/mnt/vendor_dlkm"
         mount -o rw "${vloop}" "${WORK}/mnt/vendor_dlkm"
         df -h "${WORK}/mnt/vendor_dlkm"
-        MOD_DST="${WORK}/mnt/vendor_dlkm/lib/modules"
-        # Save SELinux context of existing modules, unlink old .ko first to avoid ENOSPC, then copy replacements
-        REF_KO="$(ls "${MOD_DST}"/*.ko | head -n1)"
-        SECTX="$(getfattr --only-values -n security.selinux "${REF_KO}" 2>/dev/null | tr -d '\0' || true)"
-        for src_ko in "${MOD_SRC}"/*.ko; do
-            base_ko="$(basename "${src_ko}")"
-            if [ -f "${MOD_DST}/${base_ko}" ]; then
-                rm -f "${MOD_DST}/${base_ko}"
-            fi
-        done
-        for src_ko in "${MOD_SRC}"/*.ko; do
-            base_ko="$(basename "${src_ko}")"
-            install -m 0644 "${src_ko}" "${MOD_DST}/${base_ko}"
-            if [ -n "${SECTX}" ]; then
-                setfattr -n security.selinux -v "${SECTX}" "${MOD_DST}/${base_ko}" || true
-            fi
-            echo "Updated vendor_dlkm/lib/modules/${base_ko} ($(stat -c%s "${MOD_DST}/${base_ko}") B)"
-        done
+        python3 - "${MOD_SRC}" "${WORK}/mnt/vendor_dlkm/lib/modules" <<'PY'
+import os, shutil, subprocess, sys
+from pathlib import Path
+
+mod_src = Path(sys.argv[1])
+mod_dst = Path(sys.argv[2])
+
+ref_ko = next(mod_dst.glob("*.ko"), None)
+sectx = ""
+if ref_ko:
+    try:
+        sectx = subprocess.check_output(
+            ["getfattr", "--only-values", "-n", "security.selinux", str(ref_ko)],
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8", "ignore").rstrip("\x00")
+    except Exception:
+        pass
+
+# Remove all pre-existing .ko files first so old vermagic modules are never left behind
+for old_ko in list(mod_dst.glob("*.ko")):
+    old_ko.unlink()
+
+# Prioritize ATK-DLRK3588 primary modules first, then remaining out-of-tree modules that fit
+priority = ["r8168.ko", "8733bu.ko", "8852be.ko"]
+available = {p.name: p for p in sorted(mod_src.glob("*.ko"))}
+order = [n for n in priority if n in available] + [n for n in sorted(available) if n not in priority]
+
+installed = []
+for name in order:
+    src = available[name]
+    sz = src.stat().st_size
+    st = os.statvfs(mod_dst)
+    avail_bytes = st.f_bavail * st.f_frsize
+    if sz + 32768 > avail_bytes:
+        print(f"SKIP {name} ({sz} B): insufficient space in vendor_dlkm ({avail_bytes} B free)")
+        continue
+    dst = mod_dst / name
+    shutil.copyfile(src, dst)
+    os.chmod(dst, 0o644)
+    if sectx:
+        subprocess.run(["setfattr", "-n", "security.selinux", "-v", sectx, str(dst)], check=False)
+    installed.append(name)
+    print(f"Updated vendor_dlkm/lib/modules/{name} ({sz} B)")
+
+ml = mod_dst / "modules.load"
+if ml.is_file():
+    existing = [ln.strip() for ln in ml.read_text().splitlines() if ln.strip()]
+    kept = [n for n in existing if n in installed] + [n for n in installed if n not in existing]
+    ml.write_text("\n".join(kept) + "\n")
+    print("Updated modules.load:", kept)
+PY
         df -h "${WORK}/mnt/vendor_dlkm"
         sync
         umount "${WORK}/mnt/vendor_dlkm"

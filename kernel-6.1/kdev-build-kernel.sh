@@ -43,7 +43,7 @@ DTB="${KERNEL_DIR}/arch/arm64/boot/dts/rockchip/${KERNEL_DTS}.dtb"
 SECOND_STAGE="${KERNEL_DIR}/resource.img"
 CMDLINE="console=ttyFIQ0 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 printk.devkmsg=on kvm-arm.mode=none androidboot.console=ttyFIQ0 androidboot.wificountrycode=CN androidboot.hardware=rk30board androidboot.boot_devices=fe2e0000.mmc androidboot.selinux=permissive"
 
-mkbootimg \
+python3 "${TOP_DIR}/RKTools/linux/Linux_Pack_Firmware/mkbootimg_v2.py" \
     --kernel "${KERNEL}" \
     --ramdisk "${RAMDISK}" \
     --dtb "${DTB}" \

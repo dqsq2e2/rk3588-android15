@@ -67,7 +67,7 @@ jobs:
             lz4 lzma lzop make mtools openssl p7zip-full parted patch \
             pigz pkg-config pv python3 python3-dev python3-pip rsync sed \
             swig tar unzip util-linux uuid-dev wget xfsprogs xxd xz-utils \
-            zlib1g-dev zstd mkbootimg
+            zlib1g-dev zstd
           mkdir -p /builder/release
           /bin/cp -a "${{ github.workspace }}"/* /builder/
           clang --version
